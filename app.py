@@ -215,4 +215,4 @@ avg_grade = s_grades["Оценка"].mean() if not s_grades.empty else 0.0
 unexcused_hours = s_abs[s_abs["Тип"] == "Неизвинено"]["Часове"].sum() if not s_abs.empty else 0.0
 excused_hours = s_abs[s_abs["Тип"] == "Извинено"]["Часове"].sum() if not s_abs.empty else 0.0
 late_hours = s_abs[s_abs["Тип"] == "Закъснение"]["Часове"].sum() if not s_abs.empty else 0.0
-praise_count = len(s_rem
+praise_count = len(s_rem)
