@@ -1,6 +1,8 @@
 from datetime import date
+import os
 import pandas as pd
 import streamlit as st
+from google import genai
 
 st.set_page_config(
     page_title="ШКОЛО | Електронен дневник",
@@ -121,20 +123,81 @@ if "remarks_df" not in st.session_state:
         {"Ученик": "Мария Георгиева", "Тип": "Похвала", "Текст": "Активно участие в час по математика.", "Учител": "Г-н Димитров", "Дата": "2026-11-24"},
     ])
 
+if "chat_messages" not in st.session_state:
+    st.session_state.chat_messages = [
+        {
+            "role": "assistant",
+            "content": "Здравей! Аз съм AI асистентът в Школо. Мога да ти обобщя оценките, отсъствията и отзивите на избрания ученик или да дам съвет за подобряване на успеха.",
+        }
+    ]
+
 
 def render_badges(values):
     return "".join(f'<span class="grade-badge g-{int(v)}">{int(v)}</span>' for v in values)
 
 
-# --- SIDEBAR: ROLE & STUDENT SWITCHER ---
+def build_student_context(student: str, grades_df: pd.DataFrame, abs_df: pd.DataFrame, rem_df: pd.DataFrame) -> str:
+    sg = grades_df[grades_df["Ученик"] == student]
+    sa = abs_df[abs_df["Ученик"] == student]
+    sr = rem_df[rem_df["Ученик"] == student]
+    avg = f"{sg['Оценка'].mean():.2f}" if not sg.empty else "няма оценки"
+    return (
+        f"Ученик: {student}\n"
+        f"Среден успех: {avg}\n"
+        f"Оценки:\n{sg.to_string(index=False) if not sg.empty else 'Няма'}\n\n"
+        f"Отсъствия:\n{sa.to_string(index=False) if not sa.empty else 'Няма'}\n\n"
+        f"Отзиви:\n{sr.to_string(index=False) if not sr.empty else 'Няма'}"
+    )
+
+
+def ask_ai_chatbot(prompt: str, history: list, context: str, role_label: str, api_key: str) -> str:
+    resolved_key = api_key.strip() or os.getenv("GEMINI_API_KEY", "").strip()
+    if resolved_key:
+        client = genai.Client(api_key=resolved_key)
+        formatted_history = "\n".join(
+            f"{'Потребител' if m['role'] == 'user' else 'Асистент'}: {m['content']}"
+            for m in history[-6:]
+        )
+        full_prompt = (
+            "Ти си полезен AI асистент в българския електронен дневник Школо (скала 2-6).\n"
+            f"Текуща роля на потребителя: {role_label}.\n"
+            "Използвай предоставените данни за ученика като основен източник на факти и отговаряй ясно и конкретно.\n\n"
+            f"--- ДАННИ ЗА УЧЕНИКА ---\n{context}\n\n"
+            f"--- ПРЕДХОДЕН РАЗГОВОР ---\n{formatted_history}\n\n"
+            f"--- НОВ ВЪПРОС ---\n{prompt}"
+        )
+        res = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=full_prompt,
+        )
+        return res.text or "Не успях да генерирам отговор."
+
+    # Built-in local fallback when no API key is set
+    q = prompt.lower()
+    if any(w in q for w in ["успех", "среден", "оценк", "grade", "average"]):
+        return f"По текущите данни:\n\n```\n{context.split('Отсъствия:')[0].strip()}\n```"
+    if any(w in q for w in ["отсъств", "неизвинен", "закъсн", "absence"]):
+        abs_part = context.split("Отсъствия:")[1].split("Отзиви:")[0].strip()
+        return f"Отсъствия за ученика:\n\n```\n{abs_part}\n```"
+    if any(w in q for w in ["отзив", "похвал", "забележ"]):
+        rem_part = context.split("Отзиви:")[1].strip()
+        return f"Отзиви за ученика:\n\n```\n{rem_part}\n```"
+    return (
+        "Няма въведен `GEMINI_API_KEY`. Можеш да въведеш ключ в страничната лента за пълни AI отговори, "
+        "или да попиташ директно за **среден успех / оценки**, **отсъствия** или **отзиви**."
+    )
+
+
+# --- SIDEBAR ---
 st.sidebar.markdown("### 📘 ШКОЛО")
 role = st.sidebar.radio("Роля:", ["Ученик", "Учител"])
 selected_student = st.sidebar.selectbox("Избран ученик:", STUDENTS)
 nav = st.sidebar.radio(
     "Раздел:",
-    ["Общ преглед", "Оценки", "Отсъствия", "Отзиви"],
+    ["Общ преглед", "Оценки", "Отсъствия", "Отзиви", "AI Чатбот"],
 )
 st.sidebar.markdown("---")
+gemini_api_key = st.sidebar.text_input("Gemini API Key", type="password", help="По избор; използва GEMINI_API_KEY от средата, ако е наличен.")
 st.sidebar.caption("Пловдив • 10 А клас • 2026/2027")
 
 # --- TOP HEADER ---
@@ -144,7 +207,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# --- STUDENT STATS CALCULATION ---
+# --- STUDENT STATS ---
 s_grades = st.session_state.grades_df[st.session_state.grades_df["Ученик"] == selected_student]
 s_abs = st.session_state.absences_df[st.session_state.absences_df["Ученик"] == selected_student]
 s_rem = st.session_state.remarks_df[st.session_state.remarks_df["Ученик"] == selected_student]
@@ -156,7 +219,7 @@ late_hours = s_abs[s_abs["Тип"] == "Закъснение"]["Часове"].su
 praise_count = len(s_rem[s_rem["Тип"] == "Похвала"])
 remark_count = len(s_rem[s_rem["Тип"] == "Забележка"])
 
-# --- KPI ROW FOR SELECTED STUDENT ---
+# --- KPI ROW ---
 kpis = [
     (f"{avg_grade:.2f}", "Среден успех", "#2196f3"),
     (f"{len(s_grades)}", "Брой оценки", "#00acc1"),
@@ -180,8 +243,7 @@ if nav == "Общ преглед":
     with c1:
         st.markdown('<div class="panel-box"><div class="panel-title">Успех по предмети</div>', unsafe_allow_html=True)
         if not s_grades.empty:
-            subj_means = s_grades.groupby("Предмет")["Оценка"].mean().round(2)
-            st.bar_chart(subj_means, height=220)
+            st.bar_chart(s_grades.groupby("Предмет")["Оценка"].mean().round(2), height=220)
         else:
             st.write("Няма въведени оценки.")
         st.markdown("</div>", unsafe_allow_html=True)
@@ -189,8 +251,7 @@ if nav == "Общ преглед":
     with c2:
         st.markdown('<div class="panel-box"><div class="panel-title">Часове отсъствия по тип</div>', unsafe_allow_html=True)
         if not s_abs.empty:
-            abs_by_type = s_abs.groupby("Тип")["Часове"].sum()
-            st.bar_chart(abs_by_type, height=220)
+            st.bar_chart(s_abs.groupby("Тип")["Часове"].sum(), height=220)
         else:
             st.write("Няма регистрирани отсъствия.")
         st.markdown("</div>", unsafe_allow_html=True)
@@ -231,7 +292,7 @@ elif nav == "Оценки":
                 st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
-        st.markdown('<div class="panel-box"><div class="panel-title">Редактирай или изтрий оценки (двоен клик върху клетка или избор на ред за изтриване)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="panel-box"><div class="panel-title">Редактирай или изтрий оценки</div>', unsafe_allow_html=True)
         student_mask = st.session_state.grades_df["Ученик"] == selected_student
         edited_grades = st.data_editor(
             st.session_state.grades_df[student_mask],
@@ -251,7 +312,6 @@ elif nav == "Оценки":
             other_rows = st.session_state.grades_df[~student_mask]
             edited_grades["Ученик"] = selected_student
             st.session_state.grades_df = pd.concat([other_rows, edited_grades], ignore_index=True)
-            st.success("Оценките са актуализирани.")
             st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
     else:
@@ -282,7 +342,7 @@ elif nav == "Отсъствия":
                 st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
-        st.markdown('<div class="panel-box"><div class="panel-title">Промени статус (извинено/неизвинено), часове или изтрий ред</div>', unsafe_allow_html=True)
+        st.markdown('<div class="panel-box"><div class="panel-title">Редактирай отсъствия</div>', unsafe_allow_html=True)
         abs_mask = st.session_state.absences_df["Ученик"] == selected_student
         edited_abs = st.data_editor(
             st.session_state.absences_df[abs_mask],
@@ -302,7 +362,6 @@ elif nav == "Отсъствия":
             other_abs = st.session_state.absences_df[~abs_mask]
             edited_abs["Ученик"] = selected_student
             st.session_state.absences_df = pd.concat([other_abs, edited_abs], ignore_index=True)
-            st.success("Отсъствията са актуализирани.")
             st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
     else:
@@ -326,43 +385,4 @@ elif nav == "Отзиви":
                         "Ученик": r_student,
                         "Тип": r_type,
                         "Текст": r_text.strip(),
-                        "Учител": r_teacher.strip() or "Учител",
-                        "Дата": str(date.today()),
-                    }])
-                    st.session_state.remarks_df = pd.concat([st.session_state.remarks_df, new_rem], ignore_index=True)
-                    st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-
-        st.markdown('<div class="panel-box"><div class="panel-title">Редактирай или изтрий отзиви</div>', unsafe_allow_html=True)
-        rem_mask = st.session_state.remarks_df["Ученик"] == selected_student
-        edited_rem = st.data_editor(
-            st.session_state.remarks_df[rem_mask],
-            num_rows="dynamic",
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "Ученик": st.column_config.SelectboxColumn("Ученик", options=STUDENTS, required=True),
-                "Тип": st.column_config.SelectboxColumn("Тип", options=["Похвала", "Забележка"], required=True),
-                "Текст": st.column_config.TextColumn("Текст", required=True),
-                "Учител": st.column_config.TextColumn("Учител", required=True),
-                "Дата": st.column_config.TextColumn("Дата", required=True),
-            },
-            key=f"editor_rem_{selected_student}",
-        )
-        if st.button("Запази промените в отзивите"):
-            other_rem = st.session_state.remarks_df[~rem_mask]
-            edited_rem["Ученик"] = selected_student
-            st.session_state.remarks_df = pd.concat([other_rem, edited_rem], ignore_index=True)
-            st.success("Отзивите са актуализирани.")
-            st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-    else:
-        st.markdown('<div class="panel-box"><div class="panel-title">Отзиви за ученика</div>', unsafe_allow_html=True)
-        if s_rem.empty:
-            st.write("Няма въведени отзиви.")
-        for _, row in s_rem.iterrows():
-            if row["Тип"] == "Похвала":
-                st.success(f"**{row['Дата']} • {row['Учител']} ({row['Тип']}):** {row['Текст']}")
-            else:
-                st.warning(f"**{row['Дата']} • {row['Учител']} ({row['Тип']}):** {row['Текст']}")
-        st.markdown("</div>", unsafe_allow_html=True)
+                        "Учител": r_teacher.strip() or "У
