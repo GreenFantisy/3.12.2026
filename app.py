@@ -366,3 +366,4 @@ elif nav == "Отзиви":
             else:
                 st.warning(f"**{row['Дата']} • {row['Учител']} ({row['Тип']}):** {row['Текст']}")
         st.markdown("</div>", unsafe_allow_html=True)
+stwrite("gemini.google.com")
